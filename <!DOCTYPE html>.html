@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Charity: Water - Drop Catcher</title>
+    <!-- Load Tailwind CSS for utility classes -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom CSS for Game Aesthetics */
+        @import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;700&display=swap');
+        
+        body {
+            font-family: 'Fredoka', cursive;
+            background-color: #f0f8ff; /* Light sky blue background */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        #game-container {
+            width: 100%;
+            max-width: 600px;
+            box-shadow: 0 10px 30px rgba(0, 50, 100, 0.2);
+            border-radius: 20px;
+            overflow: hidden;
+            background: linear-gradient(to bottom, #7dd3fc, #38bdf8); /* Blue gradient header */
+            border: 5px solid #0891b2;
+        }
+
+        #game-canvas {
+            background-color: #e0f7fa; /* Very light blue for the 'sky' */
+            border-top: 5px solid #38bdf8;
+            cursor: none; /* Hide default cursor */
+        }
+        
+        .game-controls {
+            padding: 15px;
+            background-color: #0891b2; /* Darker control bar */
+        }
+
+        .game-button {
+            transition: transform 0.1s, box-shadow 0.1s;
+            cursor: pointer;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.3);
+        }
+
+        .game-button:hover {
+            box-shadow: 0 4px 15px rgba(255, 255, 255, 0.5);
+        }
+
+        .game-button:active {
+            transform: scale(0.98);
+        }
+
+        /* Celebration Overlay (LevelUp: Celebrate Wins) */
+        #win-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(5px);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            text-align: center;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.5s;
+            z-index: 100;
+        }
+
+        #win-overlay.active {
+            opacity: 1;
+            pointer-events: auto;
+        }
+        
+        .celebration-text {
+            font-size: 3rem;
+            color: #0891b2;
+            animation: pulse 1.5s infinite;
+        }
+
+        .confetti {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            pointer-events: none;
+        }
+        
+        /* Simple Confetti Animation */
+        @keyframes confetti-fall {
+            0% { transform: translateY(-100vh) rotate(0deg); opacity: 1; }
+            100% { transform: translateY(100vh) rotate(720deg); opacity: 0; }
+        }
+
+    </style>
+</head>
+<body>
+
+    <div id="game-container" class="w-full">
+        <!-- Header & Score -->
+        <div class="p-4 text-white flex justify-between items-center rounded-t-xl">
+            <h1 class="text-2xl font-bold tracking-tight">💧 Drop Catcher</h1>
+            <div id="score-display" class="text-3xl font-extrabold px-4 py-1 bg-white text-blue-600 rounded-full shadow-lg">Score: 0</div>
+        </div>
+
+        <!-- Game Canvas -->
+        <canvas id="game-canvas"></canvas>
+
+        <!-- Controls (LevelUp: Game Controls) -->
+        <div class="game-controls flex justify-between items-center rounded-b-xl">
+            <div class="text-white text-sm">Goal: <span id="goal-display" class="font-bold">100 Drops</span></div>
+            <button id="reset-button" class="game-button px-6 py-2 bg-yellow-400 hover:bg-yellow-500 text-gray-800 font-bold rounded-lg shadow-md">
+                Reset Game
+            </button>
+        </div>
+    </div>
+    
+    <!-- Win Celebration Overlay -->
+    <div id="win-overlay">
+        <div class="confetti"></div>
+        <div class="celebration-text">🎉 MISSION ACCOMPLISHED! 🎉</div>
+        <p class="text-xl text-gray-700 mt-4">You collected enough clean water to fund a well!</p>
+        <button id="play-again-button" class="game-button mt-8 px-8 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-lg">
+            Play Again
+        </button>
+    </div>
+
+    <script>
+        // --- Firebase Globals (Required but not used for this simple prototype) ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        // -----------------------------------------------------------------------
+
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplay = document.getElementById('score-display');
+        const resetButton = document.getElementById('reset-button');
+        const playAgainButton = document.getElementById('play-again-button');
+        const winOverlay = document.getElementById('win-overlay');
+        const GOAL = 100;
+        document.getElementById('goal-display').textContent = `${GOAL} Drops`;
+
+        // Game State
+        let score = 0;
+        let gameRunning = false;
+        let player = { x: 0, y: 0, width: 60, height: 60, speed: 10 };
+        let items = [];
+        let itemSpawnRate = 100; // Time between item spawns (in frames)
+        let frameCount = 0;
+        let animationFrameId;
+
+        // --- Game Setup ---
+
+        function resizeCanvas() {
+            // Set canvas size dynamically
+            canvas.width = canvas.parentElement.clientWidth;
+            canvas.height = Math.min(window.innerHeight - 200, 450); // Max height of 450px or screen height
+            player.x = canvas.width / 2 - player.width / 2;
+            player.y = canvas.height - player.height - 10;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function createConfetti() {
+            const confettiContainer = winOverlay.querySelector('.confetti');
+            confettiContainer.innerHTML = '';
+            for (let i = 0; i < 50; i++) {
+                const piece = document.createElement('div');
+                piece.style.cssText = `
+                    position: absolute;
+                    width: 10px;
+                    height: 10px;
+                    background-color: hsl(${Math.random() * 360}, 70%, 50%);
+                    left: ${Math.random() * 100}vw;
+                    top: ${Math.random() * -50}vh;
+                    opacity: ${Math.random()};
+                    transform: rotate(${Math.random() * 360}deg);
+                    animation: confetti-fall ${Math.random() * 3 + 2}s linear infinite;
+                    animation-delay: ${Math.random() * 2}s;
+                    border-radius: 50%;
+                `;
+                confettiContainer.appendChild(piece);
+            }
+        }
+
+        // --- Player Controls ---
+
+        // Player moves based on mouse/touch position
+        function handleMouseMove(e) {
+            if (!gameRunning) return;
+            // Get mouse x relative to canvas
+            let mouseX = e.clientX || (e.touches && e.touches[0].clientX);
+            if (mouseX === undefined) return;
+
+            const rect = canvas.getBoundingClientRect();
+            let newX = mouseX - rect.left - player.width / 2;
+
+            // Clamp player position within canvas bounds
+            player.x = Math.max(0, Math.min(newX, canvas.width - player.width));
+        }
+
+        canvas.addEventListener('mousemove', handleMouseMove);
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault(); // Prevent scrolling on touch
+            handleMouseMove(e);
+        }, { passive: false });
+
+        // --- Game Logic ---
+
+        function updateScore(value) {
+            score += value;
+            scoreDisplay.textContent = `Score: ${score}`;
+            scoreDisplay.classList.remove('scale-105');
+            // Flash effect for score change
+            void scoreDisplay.offsetWidth; // Trigger reflow
+            scoreDisplay.classList.add('scale-105');
+
+            if (score >= GOAL) {
+                winGame();
+            } else if (score < 0) {
+                // Prevent negative score from immediately stopping the game
+                score = 0; 
+            }
+        }
+
+        function spawnItem() {
+            // 80% chance for clean water (Point), 20% for pollutant (Penalty)
+            const isWater = Math.random() < 0.8;
+            const size = 30;
+            const type = isWater ? 'water' : 'pollutant';
+            const points = isWater ? 1 : -5; // Scoring/Penalty
+            const color = isWater ? '#00bfff' : '#8b4513';
+            const emoji = isWater ? '💧' : '🦠';
+            
+            items.push({
+                x: Math.random() * (canvas.width - size),
+                y: -size,
+                size: size,
+                vy: Math.random() * 1 + 2, // Falling speed
+                type: type,
+                points: points,
+                color: color,
+                emoji: emoji
+            });
+        }
+
+        function updateItems() {
+            items = items.filter(item => {
+                item.y += item.vy;
+
+                // Check for collision with player (simple box collision)
+                if (
+                    item.y + item.size > player.y &&
+                    item.y < player.y + player.height &&
+                    item.x + item.size > player.x &&
+                    item.x < player.x + player.width
+                ) {
+                    // Collision detected
+                    updateScore(item.points);
+                    return false; // Remove item
+                }
+
+                // Remove item if it falls off the bottom
+                return item.y < canvas.height;
+            });
+        }
+
+        function draw() {
+            // Clear canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Draw player (The Bucket)
+            ctx.beginPath();
+            ctx.font = `${player.width}px sans-serif`;
+            ctx.textAlign = 'center';
+            // Use a bucket/cup emoji as the player for visual flair
+            ctx.fillText('🧺', player.x + player.width / 2, player.y + player.height - 10); 
+            ctx.closePath();
+
+            // Draw items
+            items.forEach(item => {
+                ctx.beginPath();
+                ctx.font = `${item.size}px sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.fillText(item.emoji, item.x + item.size / 2, item.y + item.size);
+                ctx.closePath();
+            });
+        }
+
+        function gameLoop() {
+            if (!gameRunning) {
+                cancelAnimationFrame(animationFrameId);
+                return;
+            }
+
+            frameCount++;
+            if (frameCount % itemSpawnRate === 0) {
+                spawnItem();
+            }
+
+            updateItems();
+            draw();
+
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        function startGame() {
+            score = 0;
+            items = [];
+            frameCount = 0;
+            gameRunning = true;
+            winOverlay.classList.remove('active');
+            updateScore(0); // Reset display
+            resizeCanvas();
+            gameLoop();
+        }
+
+        function winGame() {
+            gameRunning = false;
+            cancelAnimationFrame(animationFrameId);
+            winOverlay.classList.add('active');
+            createConfetti(); // Start the celebration animation
+        }
+
+        function resetGame() {
+            // LevelUp: Game Controls - Working Reset button
+            cancelAnimationFrame(animationFrameId);
+            startGame();
+        }
+        
+        // --- Event Listeners ---
+        resetButton.addEventListener('click', resetGame);
+        playAgainButton.addEventListener('click', resetGame);
+        
+        // Start the game immediately on load
+        window.onload = function() {
+            startGame();
+        };
+
+    </script>
+</body>
+</html>
